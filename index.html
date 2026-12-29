@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Peer-to-Peer Mouse Tracker</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #f0f0f0;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+        }
+        
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        .mouse-pointer {
+            position: absolute;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            pointer-events: none;
+            transform: translate(-50%, -50%);
+            z-index: 1000;
+        }
+        
+        .mouse-pointer::before {
+            content: '';
+            position: absolute;
+            width: 4px;
+            height: 4px;
+            background-color: #000;
+            border-radius: 50%;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+        
+        .mouse-pointer-name {
+            position: absolute;
+            background-color: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 12px;
+            transform: translate(-50%, -100%);
+            white-space: nowrap;
+            margin-top: -5px;
+        }
+        
+        #info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background-color: rgba(255, 255, 255, 0.8);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        
+        #instructions {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            background-color: rgba(255, 255, 255, 0.8);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <div id="info">
+            <div>Connected Peers: <span id="peer-count">0</span></div>
+            <div>Your ID: <span id="my-id">-</span></div>
+        </div>
+        <div id="instructions">
+            <p>Move your mouse around to see your pointer. Other visitors' pointers will appear too!</p>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/trystero@0.12.0/dist/trystero.min.js"></script>
+    <script>
+        // Configuration
+        const roomName = 'mouse-tracker-room';
+        
+        // Initialize Trystero
+        const { rtcConfig } = trystero;
+        const peer = new trystero.RtcPeer(rtcConfig);
+        
+        // Store local mouse position and other peers' positions
+        let localMousePosition = { x: 0, y: 0 };
+        let peers = {};
+        let myId = '';
+        let myPointerElement = null;
+        
+        // DOM elements
+        const container = document.getElementById('container');
+        const peerCountElement = document.getElementById('peer-count');
+        const myIdElement = document.getElementById('my-id');
+        
+        // Generate a random ID for this client
+        function generateId() {
+            return Math.random().toString(36).substring(2, 15) + 
+                   Math.random().toString(36).substring(2, 15);
+        }
+        
+        // Create a mouse pointer element
+        function createMousePointer(id, name) {
+            const pointer = document.createElement('div');
+            pointer.className = 'mouse-pointer';
+            pointer.id = `pointer-${id}`;
+            
+            const nameTag = document.createElement('div');
+            nameTag.className = 'mouse-pointer-name';
+            nameTag.textContent = name;
+            pointer.appendChild(nameTag);
+            
+            container.appendChild(pointer);
+            return pointer;
+        }
+        
+        // Update mouse position for a peer
+        function updatePeerPosition(id, x, y, name) {
+            if (!peers[id]) {
+                peers[id] = createMousePointer(id, name);
+            }
+            
+            const pointer = peers[id];
+            pointer.style.left = `${x}px`;
+            pointer.style.top = `${y}px`;
+        }
+        
+        // Remove a peer's mouse pointer
+        function removePeer(id) {
+            if (peers[id]) {
+                peers[id].remove();
+                delete peers[id];
+            }
+        }
+        
+        // Handle incoming messages from other peers
+        peer.on('message', (data, senderId) => {
+            if (senderId === myId) return; // Ignore our own messages
+            
+            try {
+                const message = JSON.parse(data);
+                
+                switch (message.type) {
+                    case 'mouse-move':
+                        updatePeerPosition(senderId, message.x, message.y, message.name || `Peer ${senderId.substring(0, 6)}`);
+                        break;
+                    case 'peer-joined':
+                        console.log(`Peer joined: ${senderId}`);
+                        updatePeerPosition(senderId, 0, 0, message.name || `Peer ${senderId.substring(0, 6)}`);
+                        break;
+                    case 'peer-left':
+                        console.log(`Peer left: ${senderId}`);
+                        removePeer(senderId);
+                        break;
+                }
+            } catch (e) {
+                console.error('Error parsing message:', e);
+            }
+        });
+        
+        // Handle peer connection events
+        peer.on('peer-joined', (id) => {
+            console.log(`Peer joined: ${id}`);
+            updatePeerCount();
+        });
+        
+        peer.on('peer-left', (id) => {
+            console.log(`Peer left: ${id}`);
+            removePeer(id);
+            updatePeerCount();
+        });
+        
+        // Update peer count display
+        function updatePeerCount() {
+            const count = Object.keys(peers).length + 1; // Add 1 for ourselves
+            peerCountElement.textContent = count;
+        }
+        
+        // Send mouse position to other peers
+        function sendMousePosition() {
+            if (myId && localMousePosition.x !== 0) {
+                peer.send(JSON.stringify({
+                    type: 'mouse-move',
+                    x: localMousePosition.x,
+                    y: localMousePosition.y
+                }));
+            }
+        }
+        
+        // Handle mouse movement
+        document.addEventListener('mousemove', (e) => {
+            localMousePosition = { x: e.clientX, y: e.clientY };
+            
+            // Update our own pointer position on screen if it exists
+            if (myPointerElement) {
+                myPointerElement.style.left = `${localMousePosition.x}px`;
+                myPointerElement.style.top = `${localMousePosition.y}px`;
+            }
+            
+            // Send to other peers
+            sendMousePosition();
+        });
+        
+        // Initialize the application
+        function init() {
+            myId = generateId();
+            myIdElement.textContent = myId.substring(0, 8);
+            
+            // Create our own pointer element
+            myPointerElement = createMousePointer('my-pointer', 'You');
+            myPointerElement.style.backgroundColor = '#ff0000';
+            myPointerElement.style.boxShadow = '0 0 5px rgba(255, 0, 0, 0.8)';
+            
+            // Join the room
+            peer.joinRoom(roomName, myId)
+                .then(() => {
+                    console.log('Joined room successfully');
+                    // Send initial join message to other peers
+                    peer.send(JSON.stringify({
+                        type: 'peer-joined',
+                        name: 'Anonymous'
+                    }));
+                    
+                    // Set up periodic position updates for better performance
+                    setInterval(sendMousePosition, 50);
+                })
+                .catch(err => {
+                    console.error('Failed to join room:', err);
+                });
+        }
+        
+        // Start the application when page loads
+        window.addEventListener('load', init);
+    </script>
+</body>
+</html>
